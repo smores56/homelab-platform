@@ -5,15 +5,19 @@
 #
 # Nothing here is proxied. A proxied CNAME hides the target from the resolver,
 # which is what a DKIM selector is for, and MX, TXT and SRV cannot be proxied at
-# all — `proxied = false` is written on the CNAMEs where Cloudflare would
+# all — `proxied = false` is written on the two CNAMEs where Cloudflare would
 # otherwise default to orange.
 #
-# ttl 300 on every record: the zone is a five-minute revert.
+# ttl 300 on every record: the zone is a five-minute revert. It does not bound
+# the cutover, though: the MTA-STS policy a sender already fetched is cached for
+# the max_age in the policy, so the policy host below has to answer the new
+# provider's document before MX moves.
 locals {
   mail_ttl = 300
 
-  # The provider's own name, as it prints it at setup.
-  mail_target = "mail.thundermail.com"
+  # The provider's own names, as it prints them at setup.
+  mail_target        = "mail.thundermail.com"
+  mail_policy_target = "mta-sts.thundermail.com"
 
   # Client autoconfiguration: priority 0 is the "lowest number" the provider
   # asks for, weight 1 balances nothing with one target. The CalDAV/CardDAV
@@ -68,15 +72,32 @@ resource "cloudflare_dns_record" "mail_dmarc" {
   comment = "relaxed for the Thundermail cutover"
 }
 
-# MTA-STS is deliberately absent. The provider's `_mta-sts` TXT names
-# `mta-sts.<domain>` as the policy host, and nothing answers that name with a
-# certificate for it: it resolves to their wildcard `*.thundermail.com`
-# certificate, so no sender can fetch a policy and each one falls back to
-# opportunistic TLS (RFC 8461 §4.1). Publishing the pointer without the
-# document advertises a control the domain does not have. Restore the pair —
-# the TXT with the id the provider prints, and the CNAME to its host — only
-# once this returns a policy whose `mx` is the provider:
-#   curl -fsS https://mta-sts.<domain>/.well-known/mta-sts.txt
+# The id is the provider's, not a timestamp of ours: it changes when the
+# provider republishes the policy, and the document it points at is the next
+# resource.
+resource "cloudflare_dns_record" "mail_mta_sts" {
+  zone_id = data.cloudflare_zone.this.zone_id
+  name    = "_mta-sts.${var.domain}"
+  type    = "TXT"
+  content = "v=STSv1; id=18139500144460329770"
+  ttl     = local.mail_ttl
+  comment = "Thundermail MTA-STS policy pointer"
+}
+
+# The policy the TXT points at: https://mta-sts.<domain>/.well-known/mta-sts.txt.
+# Without this record the pointer is a dead link, and the name keeps the previous
+# provider's CNAME, which serves `mode: enforce` for the old MX — an MTA-STS
+# sender then refuses the new one. Grey-cloud because the certificate the client
+# validates is for this name, and the provider is what serves it.
+resource "cloudflare_dns_record" "mail_mta_sts_host" {
+  zone_id = data.cloudflare_zone.this.zone_id
+  name    = "mta-sts.${var.domain}"
+  type    = "CNAME"
+  content = local.mail_policy_target
+  proxied = false
+  ttl     = local.mail_ttl
+  comment = "MTA-STS policy host, served by Thundermail"
+}
 
 resource "cloudflare_dns_record" "mail_tls_rpt" {
   zone_id = data.cloudflare_zone.this.zone_id

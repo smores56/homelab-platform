@@ -471,49 +471,51 @@ Applied from the smortress checkout; what a wrong apply takes down is on this bo
 ## Mail for the apex
 
 `sammohr.dev` takes its mail from Thundermail, and `tofu/mail.tf` is the whole
-delivery path: MX, SPF, DKIM selectors, TLS reports, DMARC and the SRV
-autoconfig set. The records were dashboard edits under the provider this
-replaced. Cloudflare answers a second MX or TXT at a name it already has, so a
-deletion this misses does not fail the apply: it splits inbound mail, voids SPF
-and voids DMARC while the plan is green. Delete first, then apply, then read the
-zone back.
+delivery path: MX, SPF, DKIM selectors, MTA-STS (the pointer and the host that
+serves the policy), TLS reports, DMARC and the SRV autoconfig set. The records
+were dashboard edits under the provider this replaced. Cloudflare answers a
+second MX or TXT at a name it already has, so a deletion this misses does not
+fail the apply: it splits inbound mail, voids SPF and voids DMARC while the plan
+is green. Delete first, then apply, then read the zone back.
 
 1. In the Cloudflare dashboard, delete the old provider's records:
+   - `mta-sts` CNAME — the name the new policy host is created at.
+   - `_mta-sts` CNAME — it cannot coexist with the TXT that replaces it.
    - `@` TXT `t-verify=…` — the old provider's domain verification.
    - `@` TXT — `v=spf1 include:spf.tutanota.de -all`
    - `_dmarc` TXT — `v=DMARC1; p=quarantine; adkim=s`
    - `@` MX — `10 mail.tutanota.de.` — last. Senders then fall back to the apex
      A, which is proxied, so mail is deferred rather than bounced: nothing is
      lost for a few hours, but the window is a deferral, not a handoff.
-2. Merge the PR. `tofu-apply` plans and applies unattended while the plan only
-   adds records, and stops on anything else.
+2. Merge the PR. `tofu-apply` plans and applies unattended: fourteen creates,
+   nothing replaced or destroyed.
 3. Read the zone back, and assert one answer per MX/TXT name — a second record
    is the half-deleted state above:
    ```sh
    dig +short -t MX sammohr.dev @1.1.1.1
    dig +short -t TXT sammohr.dev @1.1.1.1
    dig +short -t TXT _dmarc.sammohr.dev @1.1.1.1
+   dig +short -t TXT _mta-sts.sammohr.dev @1.1.1.1
    dig +short -t TXT _smtp._tls.sammohr.dev @1.1.1.1
    dig +short -t CNAME tm1._domainkey.sammohr.dev @1.1.1.1
    dig +short -t SRV _imaps._tcp.sammohr.dev @1.1.1.1
    dig +short -t SRV _caldavs._tcp.sammohr.dev @1.1.1.1
    ```
    Expected: `10 mail.thundermail.com.`, `v=spf1 include:spf.thundermail.com
-   -all`, `v=DMARC1; p=none; rua=mailto:postmaster@sammohr.dev`,
+   -all`, `v=DMARC1; p=none; rua=mailto:postmaster@sammohr.dev`, `v=STSv1; id=18139500144460329770`,
    `v=TLSRPTv1; rua=mailto:postmaster@sammohr.dev`,
    `tm1.sammohr.dev.dkim.thunderhosted.com.`, `0 1 993 mail.thundermail.com.`
    and `0 1 443 mail.thundermail.com.`
-4. MTA-STS is not published. The provider's `_mta-sts` TXT names
-   `mta-sts.<domain>` as its policy host, and that name answers with their
-   wildcard `*.thundermail.com` certificate, so no sender can fetch a policy and
-   each falls back to opportunistic TLS (RFC 8461 §4.1). Check whether that has
-   changed before restoring anything:
+4. Fetch the policy the MTA-STS TXT points at:
    ```sh
    curl -fsS https://mta-sts.sammohr.dev/.well-known/mta-sts.txt
    ```
-   Only when it returns a policy whose `mx` is `mail.thundermail.com` is the
-   pair worth its keep: add the `_mta-sts` TXT with the id the provider prints
-   and the `mta-sts` CNAME to their host, and merge.
+   It must say `mx: mail.thundermail.com`. A `mx: mail.tutanota.de` body means
+   the old CNAME survived, and a 404 or a certificate error means the provider
+   is not answering for this domain yet; either way an MTA-STS sender refuses
+   the new MX, so remove the `_mta-sts` TXT and the `mta-sts` CNAME from
+   `tofu/mail.tf` and merge that before MX moves. The provider's policy is
+   `mode: testing`, so this check is the only enforcement signal there is.
 5. Wait for the DKIM keys, which the provider mints for the domain after it is
    added — until then the selector CNAME points at a name that does not resolve:
    ```sh
@@ -530,8 +532,9 @@ legitimate sender failing, change the content to `v=DMARC1; p=quarantine;
 adkim=s` and merge — the plan is an in-place update.
 
 A rollback is the same file edited back to the old values (`10
-mail.tutanota.de.`, `include:spf.tutanota.de`, `p=quarantine; adkim=s`). The
-content edits apply unattended; a record type change is a replacement, so the
+mail.tutanota.de.`, `include:spf.tutanota.de`, `p=quarantine; adkim=s`, the
+`mta-sts` CNAME to `mta-sts.tutanota.de`, `_mta-sts` back to a CNAME). The three
+content edits apply unattended; the two CNAME/TXT swaps are replacements, so the
 plan stops and `gh workflow run tofu-apply.yml` from the owner account is the
 deliberate dispatch. Reverting the commit instead destroys the records and
 leaves the names empty until that dispatch — the same end state, reached with

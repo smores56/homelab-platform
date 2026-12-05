@@ -456,13 +456,19 @@ mail_lacks() { ! mail_present "$1" | grep -qF -- "$2"; }
     eq "$(count 'v=DMARC1')" 1
 }
 
-# MTA-STS is absent on purpose: the provider's policy host answers with their
-# wildcard certificate, so no sender can fetch a policy (tofu/mail.tf explains
-# the fallback and the condition for restoring the pair). The assertion keeps a
-# later re-add from landing the pointer without the document.
-@test "no MTA-STS records are published until the provider serves a policy" {
-    hasnt '_mta-sts[.:]'
-    hasnt 'name[[:space:]]*=[[:space:]]*"mta-sts\.'
+@test "MTA-STS publishes the provider's policy id" {
+    mail_has mta_sts 'name = "_mta-sts.${var.domain}"'
+    mail_has mta_sts 'v=STSv1; id=18139500144460329770'
+}
+
+# The TXT above is a pointer; this is the name it points at. Both records are
+# asserted because either one alone leaves an MTA-STS sender with a policy that
+# names a host it cannot reach, which is a refusal to deliver, not a downgrade.
+@test "the MTA-STS policy host is the provider's and is not proxied" {
+    mail_has mta_sts_host 'name = "mta-sts.${var.domain}"'
+    mail_has mta_sts_host 'type = "CNAME"'
+    mail_has mta_sts_host 'content = local.mail_policy_target'
+    mail_has mta_sts_host 'proxied = false'
 }
 
 @test "TLS reports go to postmaster at the apex" {
@@ -487,7 +493,7 @@ mail_lacks() { ! mail_present "$1" | grep -qF -- "$2"; }
 
 @test "no record type that cannot be proxied sets it anyway" {
     local type
-    for type in mx spf dmarc tls_rpt srv; do
+    for type in mx spf dmarc mta_sts tls_rpt srv; do
         mail_lacks "$type" 'proxied' ||
             fail "the $type record sets proxied"
     done
