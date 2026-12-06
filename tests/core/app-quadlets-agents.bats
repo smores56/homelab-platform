@@ -638,6 +638,7 @@ unset _model_context
 @test "the seed copies the vendored skills into the general workspace" {
   test -d hosts/server/rootfs/usr/share/homelab/agent/skills/sdlc &&
     grep -qF 'if [[ $state == general ]]; then' "$seed_script" &&
+    grep -qF 'if [[ -d $template_dir/skills ]]; then' "$seed_script" &&
     grep -qF 'cp -rn "$template_dir/skills/." "$home/workspace/skills/"' "$seed_script" &&
     grep -qF 'chown -R 1000:1000 "$home/workspace/skills"' "$seed_script"
 }

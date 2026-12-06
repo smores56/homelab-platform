@@ -162,10 +162,15 @@ for spec in personal:local general:general; do
   # data plane. Seed the vendored copy once (`cp -n`) so an agent edit survives
   # a reboot; a platform change to a skill is a re-copy commit, not a silent
   # overwrite of the live agent's copy.
+  # The source arrives with the bootc image. A host whose image predates it
+  # starts the agent without skills instead of failing the seed; the next boot
+  # after the image update copies them.
   if [[ $state == general ]]; then
-    install -d -o 1000 -g 1000 -m 0750 "$home/workspace" "$home/workspace/skills"
-    cp -rn "$template_dir/skills/." "$home/workspace/skills/"
-    chown -R 1000:1000 "$home/workspace/skills"
+    if [[ -d $template_dir/skills ]]; then
+      install -d -o 1000 -g 1000 -m 0750 "$home/workspace" "$home/workspace/skills"
+      cp -rn "$template_dir/skills/." "$home/workspace/skills/"
+      chown -R 1000:1000 "$home/workspace/skills"
+    fi
   fi
 
   # The collectors' quarantine and the derived index exist only on the personal
